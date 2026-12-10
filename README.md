@@ -1,10 +1,10 @@
-# GHL Booking GTM Listener
+# GoHighLevel Booking GTM Listener
 
-A Google Tag Manager listener that pushes `ghl_booking_complete` to the dataLayer when a GoHighLevel (LeadConnector) calendar booking is **confirmed**. Date and time clicks, button clicks, failed validation and abandoned bookings push nothing.
+A Google Tag Manager listener that pushes `ghl_booking_complete` to the dataLayer when a GoHighLevel (LeadConnector) calendar booking is **confirmed**. Date and time clicks, button clicks, failed validation, and abandoned bookings push nothing.
 
 ## The problem
 
-GoHighLevel calendars are usually embedded as a cross-origin iframe (`api.leadconnectorhq.com/widget/booking/<calendarId>`). GTM on the parent page can't see inside that iframe, so a click trigger on the calendar counts interactions, not bookings. A thank-you page trigger counts reloads, back-button visits and shared links.
+GoHighLevel calendars are usually embedded as a cross-origin iframe (`api.leadconnectorhq.com/widget/booking/<calendarId>`). GTM on the parent page can't see inside that iframe, so a click trigger on the calendar counts interactions, not bookings. A thank-you page trigger counts reloads, back-button visits, and shared links.
 
 After a booking is confirmed, the GHL widget posts one message to the parent page:
 
