@@ -1,0 +1,121 @@
+<script>
+/*
+ * GoHighLevel (LeadConnector) Booking Complete Listener for Google Tag Manager
+ * Version: 1.0.0
+ *
+ * WHAT IT DOES
+ * GoHighLevel calendars are usually embedded as a cross-origin iframe
+ * (api.leadconnectorhq.com/widget/booking/...). GTM on the parent page cannot
+ * see inside that iframe, so click triggers only count interactions, not bookings.
+ *
+ * When a booking is actually confirmed, the GHL calendar widget sends this
+ * message to the parent page:
+ *   ["msgsndr-booking-complete", { fingerprint: "...", calendarId: "..." }]
+ * It is sent only after a successful booking. Date/time clicks, button clicks
+ * and failed form validation do not send it.
+ *
+ * This listener catches that message and pushes one dataLayer event:
+ *   {
+ *     event: "ghl_booking_complete",
+ *     ghl_calendar_id: "<calendar id>",
+ *     ghl_event_id: "<unique id for this booking event>"
+ *   }
+ *
+ * INSTALL
+ * 1. GTM > Tags > New > Custom HTML. Paste this whole file (it already includes
+ *    the <script> wrapper).
+ * 2. Trigger: Page View on the page(s) with the embedded calendar
+ *    (e.g. Page Path contains /book-tour), or All Pages.
+ * 3. Create a Custom Event trigger with Event name: ghl_booking_complete
+ * 4. Optional: create Data Layer Variables for ghl_calendar_id and ghl_event_id.
+ *    Use ghl_event_id as the Meta event ID / Google Ads transaction ID if you
+ *    need deduplication.
+ * 5. Attach your conversion tags to the Custom Event trigger, for example:
+ *    Meta Pixel "Schedule", Google Ads conversion, GA4 event "tour_booking".
+ * 6. Test in GTM Preview with a real booking: you should see exactly one
+ *    ghl_booking_complete event, and none on a failed or abandoned booking.
+ *
+ * NOTES
+ * - Only messages from LeadConnector / GoHighLevel / msgsndr domains are accepted.
+ *   If your calendar is embedded from a white-label domain, add it to
+ *   ALLOWED_HOSTS below.
+ * - To track only specific calendars, list their IDs in ONLY_CALENDAR_IDS
+ *   (find the ID in the embed URL: /widget/booking/<calendarId>).
+ * - Each booking is pushed once per page view.
+ * - Check that your GHL calendar or sub-account doesn't also have a Meta pixel
+ *   firing "Schedule" from inside the widget, otherwise you may double count.
+ * - This relies on GoHighLevel's current widget behaviour. If GHL changes the
+ *   message name, the listener will stop firing: re-test after major GHL updates.
+ */
+(function () {
+  if (window.__ghlBookingListener) return;
+  window.__ghlBookingListener = true;
+
+  // ---- Configuration ----------------------------------------------------
+  var EVENT_NAME = 'ghl_booking_complete';
+  var ALLOWED_HOSTS = ['leadconnectorhq.com', 'msgsndr.com', 'gohighlevel.com'];
+  var ONLY_CALENDAR_IDS = []; // e.g. ['LdT2eOdcTcznapsZ8yo4']; empty = all calendars
+  var DEBUG = false; // true = log to the browser console (Preview/testing only)
+  // -----------------------------------------------------------------------
+
+  var seen = {};
+
+  function log() {
+    if (DEBUG && window.console && console.log) {
+      console.log.apply(console, ['[GHL booking listener]'].concat([].slice.call(arguments)));
+    }
+  }
+
+  function hostAllowed(origin) {
+    var host = '';
+    try { host = new URL(origin).hostname; } catch (e) { return false; }
+    for (var i = 0; i < ALLOWED_HOSTS.length; i++) {
+      var h = ALLOWED_HOSTS[i];
+      if (host === h || host.slice(-(h.length + 1)) === '.' + h) return true;
+    }
+    return false;
+  }
+
+  function calendarAllowed(id) {
+    if (!ONLY_CALENDAR_IDS.length) return true;
+    for (var i = 0; i < ONLY_CALENDAR_IDS.length; i++) {
+      if (ONLY_CALENDAR_IDS[i] === id) return true;
+    }
+    return false;
+  }
+
+  window.addEventListener('message', function (e) {
+    if (!hostAllowed(e.origin)) return;
+
+    var d = e.data;
+    if (!d || Object.prototype.toString.call(d) !== '[object Array]') return;
+    if (d[0] !== 'msgsndr-booking-complete') return;
+
+    var p = d[1] || {};
+    var calendarId = p.calendarId ? String(p.calendarId) : '';
+    if (!calendarAllowed(calendarId)) {
+      log('Ignored booking for calendar', calendarId);
+      return;
+    }
+
+    var key = String(p.fingerprint || '') + '|' + calendarId;
+    if (seen[key]) {
+      log('Duplicate booking message ignored');
+      return;
+    }
+    seen[key] = true;
+
+    var payload = {
+      event: EVENT_NAME,
+      ghl_calendar_id: calendarId,
+      ghl_event_id: 'ghlbk_' + new Date().getTime() + '_' + Math.random().toString(36).slice(2, 10)
+    };
+
+    window.dataLayer = window.dataLayer || [];
+    window.dataLayer.push(payload);
+    log('Pushed', payload);
+  }, false);
+
+  log('Listener ready');
+})();
+</script>
