@@ -1,6 +1,6 @@
 {
   "name": "gohighlevel-booking-gtm-listener",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Google Tag Manager listener that pushes ghl_booking_complete to the dataLayer when a GoHighLevel (LeadConnector) calendar booking is confirmed.",
   "private": true,
   "scripts": {

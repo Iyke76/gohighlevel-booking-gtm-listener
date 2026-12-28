@@ -75,8 +75,14 @@ var b = bookings(w);
 check('one ghl_booking_complete pushed', b.length === 1);
 check('ghl_calendar_id is the calendar id', b[0] && b[0].ghl_calendar_id === 'calA');
 check('ghl_event_id has ghlbk_ format', b[0] && /^ghlbk_\d+_[a-z0-9]+$/.test(b[0].ghl_event_id));
-check('payload has only event, ghl_calendar_id, ghl_event_id',
-  b[0] && Object.keys(b[0]).sort().join(',') === 'event,ghl_calendar_id,ghl_event_id');
+check('payload keys: v1.0.0 keys plus the UFT keys',
+  b[0] && Object.keys(b[0]).sort().join(',') ===
+  'ec_detection_method,ec_event_id,ec_tracker_version,event,form_id,form_platform,form_url,ghl_calendar_id,ghl_event_id');
+check('ec_event_id equals ghl_event_id', b[0] && b[0].ec_event_id === b[0].ghl_event_id);
+check('UFT values: postmessage, ghl_booking, calendar as form_id, version',
+  b[0] && b[0].ec_detection_method === 'postmessage' && b[0].form_platform === 'ghl_booking' &&
+  b[0].form_id === 'calA' && b[0].ec_tracker_version === pkg.version);
+check('form_url is the page, without hash', b[0] && b[0].form_url === 'https://client.example.com/book-tour');
 check('version global set', w._ec_ghl_booking_version === pkg.version);
 
 post(w, GHL, booking('fp1', 'calA'));
@@ -169,6 +175,120 @@ function run(file) {
 }
 var legacy = run(LEGACY), current = run(DIST);
 check('same events, same order, same calendar ids (' + current + ')', legacy === current && current.length > 0);
+var V100 = path.join(root, 'dist', 'ghl-booking-listener-v1.0.0.gtm.html');
+check('same booking events as the published v1.0.0', run(V100) === current);
 
-console.log('\n' + passed + ' passed, ' + failed + ' failed');
-process.exit(failed ? 1 : 0);
+// ---------------------------------------------------------------------------
+// Async checks: interaction, heartbeat, status API.
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+var windows = [];
+function calPage(srcs, config) {
+  var w = page(DIST, {
+    config: config,
+    before: function (win) {
+      srcs.forEach(function (src, i) {
+        var f = win.document.createElement('iframe');
+        f.setAttribute(src.attr || 'src', src.url);
+        f.id = 'cal' + i;
+        win.document.body.appendChild(f);
+      });
+    }
+  });
+  windows.push(w);
+  return w;
+}
+function focusOn(w, el) {
+  Object.defineProperty(w.document, 'activeElement', { configurable: true, get: function () { return el; } });
+  w.dispatchEvent(new w.Event('blur'));
+}
+function events(w, name) { return (w.dataLayer || []).filter(function (e) { return e.event === name; }); }
+var CAL = 'https://api.leadconnectorhq.com/widget/booking/calX';
+
+(async function () {
+  section('Interaction');
+  var w1 = calPage([{ url: CAL }, { url: 'https://api.leadconnectorhq.com/widget/booking/calY' }]);
+  focusOn(w1, w1.document.getElementById('cal0'));
+  await sleep(20);
+  var ia = events(w1, 'ec_booking_interaction');
+  check('click into a calendar pushes ec_booking_interaction', ia.length === 1);
+  check('interaction carries the calendar id, platform, uuid and version',
+    ia[0] && ia[0].form_id === 'calX' && ia[0].ghl_calendar_id === 'calX' && ia[0].form_platform === 'ghl_booking' &&
+    /^[0-9a-f-]{36}$/.test(ia[0].ec_event_id) && ia[0].ec_tracker_version === pkg.version);
+  focusOn(w1, w1.document.getElementById('cal0'));
+  await sleep(20);
+  check('second click into the same calendar: still one', events(w1, 'ec_booking_interaction').length === 1);
+  focusOn(w1, w1.document.getElementById('cal1'));
+  await sleep(20);
+  check('click into a second calendar pushes again', events(w1, 'ec_booking_interaction').length === 2);
+
+  var w2 = calPage([{ url: 'https://evil.example.com/widget/booking/calX' }, { url: 'https://www.youtube.com/embed/abc' }]);
+  focusOn(w2, w2.document.getElementById('cal0')); await sleep(20);
+  focusOn(w2, w2.document.getElementById('cal1')); await sleep(20);
+  check('iframes from other domains, or not a calendar: no interaction', events(w2, 'ec_booking_interaction').length === 0);
+
+  var w3 = calPage([{ url: CAL, attr: 'data-src' }]);
+  focusOn(w3, w3.document.getElementById('cal0')); await sleep(20);
+  check('lazy-loaded calendar (data-src) is recognised', events(w3, 'ec_booking_interaction').length === 1);
+
+  var w4 = calPage([{ url: 'https://link.agency.com/widget/group/grpZ' }],
+    { debug: false, onlyCalendarIds: [], extraHosts: ['link.agency.com'], interaction: true, heartbeat: true });
+  focusOn(w4, w4.document.getElementById('cal0')); await sleep(20);
+  check('white-label group calendar is recognised', events(w4, 'ec_booking_interaction').length === 1 &&
+    events(w4, 'ec_booking_interaction')[0].form_id === 'grpZ');
+
+  var w5 = calPage([{ url: CAL }], { debug: false, onlyCalendarIds: ['other'], extraHosts: [], interaction: true, heartbeat: true });
+  focusOn(w5, w5.document.getElementById('cal0')); await sleep(20);
+  check('calendar filter applies to interactions', events(w5, 'ec_booking_interaction').length === 0);
+
+  var w6 = calPage([{ url: CAL }], { debug: false, onlyCalendarIds: [], extraHosts: [], interaction: false, heartbeat: true });
+  focusOn(w6, w6.document.getElementById('cal0')); await sleep(20);
+  check('interaction: false turns it off', events(w6, 'ec_booking_interaction').length === 0);
+
+  var w10 = calPage([{ url: CAL }], { debug: false, onlyCalendarIds: [], extraHosts: [], interaction: true, heartbeat: false });
+  var w7 = calPage([]);
+  focusOn(w7, w7.document.body); await sleep(1100);
+  check('focus on the page itself: no interaction', events(w7, 'ec_booking_interaction').length === 0);
+
+  section('Heartbeat and status');
+  await sleep(1600);
+  var hb = events(w1, 'ec_tracker_initialized');
+  check('heartbeat fires once when calendars are on the page', hb.length === 1);
+  check('heartbeat reports the platform and calendar count',
+    hb[0] && hb[0].ec_forms_attached === 2 && hb[0].ec_platforms_detected[0] === 'ghl_booking' && hb[0].ec_tracker_version === pkg.version);
+  check('heartbeat off when heartbeat: false', events(w10, 'ec_tracker_initialized').length === 0);
+  await sleep(4000);
+  var hb7 = events(w7, 'ec_tracker_initialized');
+  check('heartbeat still fires on a page with no calendar, with 0 found',
+    hb7.length === 1 && hb7[0].ec_forms_attached === 0 && hb7[0].ec_platforms_detected.length === 0);
+  check('heartbeat never repeats', events(w1, 'ec_tracker_initialized').length === 1);
+
+  post(w1, GHL, booking('fpS', 'calX'));
+  var st = w1._ecFormTrackers.ghl_booking.status();
+  check('status() reports version, calendars, counts and last event',
+    st.version === pkg.version && st.calendarsFound.join() === 'calX,calY' && st.bookings === 1 &&
+    st.interactions === 2 && st.widgetMessages === 1 && st.lastEvent.event === 'ghl_booking_complete');
+  check('status() reports config', st.config.interaction === true && st.config.heartbeat === true && st.config.extraHosts.length === 0);
+  check('status() lists white-label hosts', w4._ecFormTrackers.ghl_booking.status().config.extraHosts.join() === 'link.agency.com');
+
+  section('Debug capture');
+  var logged = [];
+  var w8 = page(DIST, {
+    config: { debug: true, onlyCalendarIds: [], extraHosts: [], interaction: true, heartbeat: true },
+    before: function (win) { win.console.log = function () { logged.push([].slice.call(arguments).join(' ')); }; }
+  });
+  windows.push(w8);
+  post(w8, GHL, ['some-other-widget-message', { step: 2 }]);
+  post(w8, 'https://evil.example.com', ['secret', {}]);
+  check('debug logs every widget message, for the live data check',
+    logged.some(function (l) { return l.indexOf('some-other-widget-message') !== -1; }));
+  check('debug never logs messages from other domains', !logged.some(function (l) { return l.indexOf('secret') !== -1; }));
+  var logged2 = [];
+  var w9 = page(DIST, { before: function (win) { win.console.log = function () { logged2.push(1); }; } });
+  windows.push(w9);
+  post(w9, GHL, ['x', {}]);
+  check('debug off: nothing logged', logged2.length === 0);
+
+  windows.forEach(function (x) { x.close(); });
+  console.log('\n' + passed + ' passed, ' + failed + ' failed');
+  process.exit(failed ? 1 : 0);
+})();
