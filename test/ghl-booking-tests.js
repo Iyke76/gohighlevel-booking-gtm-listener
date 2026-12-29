@@ -68,6 +68,36 @@ try { new Function(body); check('parses (node syntax check)', true); }
 catch (e) { check('parses (node syntax check): ' + e.message, false); }
 
 // ---------------------------------------------------------------------------
+section('GTM import kit');
+var KIT = path.join(root, 'dist', 'gohighlevel-booking-gtm-container.json');
+var kit = JSON.parse(fs.readFileSync(KIT, 'utf8'));
+var cv = kit.containerVersion;
+check('kit is an exportFormatVersion 2 container', kit.exportFormatVersion === 2 && !!cv);
+var lt = cv.tag.filter(function (t) { return t.type === 'html'; })[0];
+var ltHtml = lt && lt.parameter.filter(function (p) { return p.key === 'html'; })[0].value;
+check('kit listener tag is byte-identical to dist', ltHtml === dist);
+check('kit listener tag name carries the version', lt && lt.name.indexOf('v' + pkg.version) !== -1);
+var names = {};
+cv.variable.forEach(function (v) { names[v.name] = true; });
+['_event', 'Event'].forEach(function (n) { names[n] = true; });
+var refs = (JSON.stringify(cv.tag) + JSON.stringify(cv.trigger)).match(/\{\{([^}]+)\}\}/g) || [];
+var missing = refs.filter(function (r) { return !names[r.slice(2, -2)]; });
+check('every {{variable}} in the kit is defined (' + refs.length + ' refs)', missing.length === 0);
+var trig = {};
+cv.trigger.forEach(function (t) { trig[t.triggerId] = true; });
+var builtIn = { '2147479573': true, '2147479553': true };
+check('every tag fires on a trigger that exists',
+  cv.tag.every(function (t) { return t.firingTriggerId.every(function (id) { return trig[id] || builtIn[id]; }); }));
+check('kit triggers: ghl_booking_complete and ec_booking_interaction',
+  cv.trigger.map(function (t) { return t.customEventFilter[0].parameter[1].value; }).sort().join() === 'ec_booking_interaction,ghl_booking_complete');
+var ads = cv.tag.filter(function (t) { return t.type === 'awct'; })[0];
+check('Google Ads tag uses ghl_event_id as transaction ID and fires on bookings only',
+  ads && ads.parameter.some(function (p) { return p.key === 'orderId' && p.value === '{{Dlv - ghl_event_id}}'; }) &&
+  ads.firingTriggerId.join() === cv.trigger.filter(function (t) { return t.name === 'CE - ghl_booking_complete'; })[0].triggerId);
+check('kit has placeholder IDs only', kit.containerVersion.accountId === '0' && JSON.stringify(kit).indexOf('GTM-XXXXXXX') !== -1 &&
+  !/AW-\d{6,}|G-(?!XXXXXXXXXX)[A-Z0-9]{8,}/.test(JSON.stringify(kit).replace(/AW-\{\{/g, '')));
+
+// ---------------------------------------------------------------------------
 section('Confirmed booking');
 var w = page(DIST);
 post(w, GHL, booking('fp1', 'calA'));

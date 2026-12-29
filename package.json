@@ -4,10 +4,22 @@
   "description": "Google Tag Manager listener that pushes ghl_booking_complete to the dataLayer when a GoHighLevel (LeadConnector) calendar booking is confirmed.",
   "private": true,
   "scripts": {
-    "build": "node build/wrap-deploy.js",
-    "test": "node build/wrap-deploy.js && node test/ghl-booking-tests.js"
+    "build": "node build/wrap-deploy.js && python3 build/make-gtm-kit.py",
+    "test": "node build/wrap-deploy.js && python3 build/make-gtm-kit.py && node test/ghl-booking-tests.js"
   },
-  "keywords": ["gtm", "google-tag-manager", "gohighlevel", "leadconnector", "highlevel", "booking", "conversion-tracking", "datalayer", "ga4", "meta-pixel", "google-ads"],
+  "keywords": [
+    "gtm",
+    "google-tag-manager",
+    "gohighlevel",
+    "leadconnector",
+    "highlevel",
+    "booking",
+    "conversion-tracking",
+    "datalayer",
+    "ga4",
+    "meta-pixel",
+    "google-ads"
+  ],
   "author": "Iyke Abel (https://www.linkedin.com/in/iykeabel/)",
   "license": "MIT",
   "devDependencies": {

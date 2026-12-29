@@ -1,0 +1,573 @@
+{
+    "exportFormatVersion": 2,
+    "exportTime": "2026-12-29 00:00:00",
+    "containerVersion": {
+        "path": "accounts/0/containers/0/versions/0",
+        "accountId": "0",
+        "containerId": "0",
+        "containerVersionId": "0",
+        "container": {
+            "path": "accounts/0/containers/0",
+            "accountId": "0",
+            "containerId": "0",
+            "name": "GHL Booking Listener kit",
+            "publicId": "GTM-XXXXXXX",
+            "usageContext": [
+                "WEB"
+            ]
+        },
+        "tag": [
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "tagId": "1",
+                "name": "cHTML - GHL booking listener v1.1.0",
+                "type": "html",
+                "parameter": [
+                    {
+                        "type": "TEMPLATE",
+                        "key": "html",
+                        "value": "<script>\n/* GHL Booking Listener v1.1.0 | Author: Iyke Abel | MIT\n * Linkedin: https://www.linkedin.com/in/iykeabel/\n * Email: abeliyke05@gmail.com\n * Repo: https://github.com/Iyke76/gohighlevel-booking-gtm-listener\n *\n * Pushes ONE dataLayer event when a GoHighLevel (LeadConnector) calendar\n * widget confirms a booking. Date/time clicks, button clicks, failed\n * validation and abandoned bookings push nothing.\n *\n * Events:\n *   ghl_booking_complete    a confirmed booking (the conversion)\n *   ec_booking_interaction  first time a visitor clicks into a calendar\n *   ec_tracker_initialized  the tag loaded (heartbeat, once per page view)\n * GTM trigger:  Custom Event, event name ghl_booking_complete\n *\n * ghl_booking_complete keys:\n *   ghl_calendar_id, ghl_event_id            (unchanged from v1.0.0)\n *   ec_event_id          same value as ghl_event_id, so UFT variables work\n *   ec_detection_method  \"postmessage\"\n *   ec_tracker_version   \"1.1.0\"\n *   form_platform        \"ghl_booking\"\n *   form_id              the calendar ID\n *   form_url             the page the booking was made on\n *\n * DETECTION\n *   The calendar is a cross-origin iframe\n *   (api.leadconnectorhq.com/widget/booking/<calendarId>), so GTM on the\n *   parent page cannot see inside it. After a confirmed booking the widget\n *   posts this message to the parent page:\n *     [\"msgsndr-booking-complete\", { fingerprint: \"...\", calendarId: \"...\" }]\n *   The listener accepts it only from LeadConnector / GoHighLevel / msgsndr\n *   hosts (plus any extraHosts you add) and pushes it once per page view.\n *   Interaction: when the page loses focus to a calendar iframe (the visitor\n *   clicked into it), ec_booking_interaction is pushed once per calendar.\n *\n * Isolation (safe alongside UFT standalones and the UFT universal):\n *   config        window.EC_GHL_BOOKING_CONFIG (does not touch EC_FORM_CONFIG)\n *   load guard    window._ec_ghl_booking_loaded\n *                 (also honours the pre-1.0 guard window.__ghlBookingListener)\n *   version       window._ec_ghl_booking_version\n *   debug API     window._ecFormTrackers.ghl_booking.status()\n *   storage       none (no cookies, no localStorage, no PII)\n *\n * ES5 only: GTM Custom HTML rejects const/let, arrow functions and\n * template literals.\n */\n\n// ---- Configuration (edit here) -------------------------------------------\nwindow.EC_GHL_BOOKING_CONFIG = {\n  debug: false,           // true = console logs, including every message the widget sends\n  onlyCalendarIds: [],    // e.g. ['aBcD1234eFgH5678iJkL']; empty = all calendars\n  extraHosts: [],         // white-label embed domains, e.g. ['link.youragency.com']\n  interaction: true,      // push ec_booking_interaction on the first click into a calendar\n  heartbeat: true         // push ec_tracker_initialized once the tag has loaded\n};\n// ---------------------------------------------------------------------------\n\n(function () {\n  'use strict';\n\n  // ---- Load guard ---------------------------------------------------------\n  if (window._ec_ghl_booking_loaded || window.__ghlBookingListener) return;\n  window._ec_ghl_booking_loaded = true;\n  window.__ghlBookingListener = true;\n  window._ec_ghl_booking_version = '1.1.0';\n\n  // ---- Settings -----------------------------------------------------------\n  var USER = (typeof window.EC_GHL_BOOKING_CONFIG === 'object' && window.EC_GHL_BOOKING_CONFIG) || {};\n  var VERSION = window._ec_ghl_booking_version;\n  var PLATFORM = 'ghl_booking';\n  var EVENT_NAME = 'ghl_booking_complete';\n  var MESSAGE_NAME = 'msgsndr-booking-complete';\n  var BASE_HOSTS = ['leadconnectorhq.com', 'msgsndr.com', 'gohighlevel.com'];\n  var ALLOWED_HOSTS = BASE_HOSTS.concat(isArray(USER.extraHosts) ? USER.extraHosts : []);\n  var ONLY_CALENDAR_IDS = isArray(USER.onlyCalendarIds) ? USER.onlyCalendarIds : [];\n  var DEBUG = !!USER.debug;\n  var INTERACTION = USER.interaction !== false;\n  var HEARTBEAT = USER.heartbeat !== false;\n  var CALENDAR_PATH = /\\/widget\\/(?:booking|group)\\/([^\\/?#]+)/;\n\n  var seen = {};\n  var touched = {};\n  var stats = { bookings: 0, interactions: 0, messages: 0, lastEvent: null };\n  var calendarsFound = [];\n  var heartbeatFired = false;\n\n  // ---- Helpers ------------------------------------------------------------\n  function isArray(v) {\n    return Object.prototype.toString.call(v) === '[object Array]';\n  }\n\n  function log() {\n    if (DEBUG && window.console && console.log) {\n      console.log.apply(console, ['[EC ghl_booking]'].concat([].slice.call(arguments)));\n    }\n  }\n\n  function uuid() {\n    if (window.crypto && crypto.randomUUID) {\n      try { return crypto.randomUUID(); } catch (e) {}\n    }\n    var d = new Date().getTime();\n    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {\n      var r = (d + Math.random() * 16) % 16 | 0;\n      d = Math.floor(d / 16);\n      return (c === 'x' ? r : (r & 3 | 8)).toString(16);\n    });\n  }\n\n  function pageUrl() {\n    return String(window.location.href).split('#')[0];\n  }\n\n  function push(payload) {\n    window.dataLayer = window.dataLayer || [];\n    window.dataLayer.push(payload);\n    stats.lastEvent = { event: payload.event, at: new Date().toISOString() };\n    log('Pushed', payload);\n  }\n\n  // Exact host or any subdomain of an allowed host.\n  // \"leadconnectorhq.com.evil.com\" and \"evilleadconnectorhq.com\" are rejected.\n  function hostOk(host) {\n    host = String(host || '').toLowerCase();\n    if (!host) return false;\n    for (var i = 0; i < ALLOWED_HOSTS.length; i++) {\n      var h = String(ALLOWED_HOSTS[i]).toLowerCase();\n      if (host === h || host.slice(-(h.length + 1)) === '.' + h) return true;\n    }\n    return false;\n  }\n\n  function hostAllowed(origin) {\n    var host = '';\n    try { host = new URL(origin).hostname; } catch (e) { return false; }\n    return hostOk(host);\n  }\n\n  function calendarAllowed(id) {\n    if (!ONLY_CALENDAR_IDS.length) return true;\n    for (var i = 0; i < ONLY_CALENDAR_IDS.length; i++) {\n      if (ONLY_CALENDAR_IDS[i] === id) return true;\n    }\n    return false;\n  }\n\n  // Calendar ID of a GoHighLevel calendar iframe, or null if it isn't one.\n  function calendarIdOf(el) {\n    if (!el || el.tagName !== 'IFRAME') return null;\n    var src = el.getAttribute('src') || '';\n    if (!src || /^about:/i.test(src)) {\n      src = el.getAttribute('data-src') || el.getAttribute('data-lazy-src') || src;\n    }\n    var u;\n    try { u = new URL(src, window.location.href); } catch (e) { return null; }\n    if (!hostOk(u.hostname)) return null;\n    var m = CALENDAR_PATH.exec(u.pathname);\n    return m ? m[1] : null;\n  }\n\n  function scanCalendars() {\n    var frames = document.getElementsByTagName('iframe');\n    for (var i = 0; i < frames.length; i++) {\n      var id = calendarIdOf(frames[i]);\n      if (id !== null && calendarsFound.indexOf(id) === -1) calendarsFound.push(id);\n    }\n    return calendarsFound.length;\n  }\n\n  // ---- Booking (the conversion) ------------------------------------------\n  window.addEventListener('message', function (e) {\n    if (!hostAllowed(e.origin)) return;\n\n    stats.messages++;\n    if (DEBUG) {\n      // Every widget message, so a live booking can be checked for contact data.\n      var shown;\n      try { shown = JSON.stringify(e.data); } catch (err) { shown = String(e.data); }\n      log('Message from', e.origin, shown);\n    }\n\n    var d = e.data;\n    if (!d || !isArray(d)) return;\n    if (d[0] !== MESSAGE_NAME) return;\n\n    var p = d[1] || {};\n    var calendarId = p.calendarId ? String(p.calendarId) : '';\n    if (!calendarAllowed(calendarId)) {\n      log('Ignored booking for calendar', calendarId);\n      return;\n    }\n\n    // One push per booking per page view, even if the widget re-posts.\n    var key = String(p.fingerprint || '') + '|' + calendarId;\n    if (seen[key]) {\n      log('Duplicate booking message ignored');\n      return;\n    }\n    seen[key] = true;\n\n    var eventId = 'ghlbk_' + new Date().getTime() + '_' + Math.random().toString(36).slice(2, 10);\n    stats.bookings++;\n    push({\n      event: EVENT_NAME,\n      ghl_calendar_id: calendarId,\n      ghl_event_id: eventId,\n      ec_event_id: eventId,\n      ec_detection_method: 'postmessage',\n      ec_tracker_version: VERSION,\n      form_platform: PLATFORM,\n      form_id: calendarId,\n      form_url: pageUrl()\n    });\n  }, false);\n\n  // ---- Interaction (first click into a calendar) --------------------------\n  function checkFocus() {\n    var el = document.activeElement;\n    var id = calendarIdOf(el);\n    if (id === null || !calendarAllowed(id)) return;\n    if (el._ecGhlBookingTouched) return;\n    el._ecGhlBookingTouched = true;\n    if (touched[id]) return;          // same calendar embedded twice: count once\n    touched[id] = true;\n    stats.interactions++;\n    push({\n      event: 'ec_booking_interaction',\n      ec_event_id: uuid(),\n      ec_tracker_version: VERSION,\n      form_platform: PLATFORM,\n      form_id: id,\n      ghl_calendar_id: id,\n      form_url: pageUrl()\n    });\n  }\n\n  if (INTERACTION) {\n    // Clicking into a cross-origin iframe blurs the page; activeElement is\n    // the iframe right after. The interval catches keyboard focus too.\n    window.addEventListener('blur', function () { setTimeout(checkFocus, 0); });\n    setInterval(checkFocus, 1000);\n  }\n\n  // ---- Heartbeat ----------------------------------------------------------\n  function fireHeartbeat() {\n    if (heartbeatFired || !HEARTBEAT) return;\n    heartbeatFired = true;\n    push({\n      event: 'ec_tracker_initialized',\n      ec_event_id: uuid(),\n      ec_tracker_version: VERSION,\n      ec_platforms_detected: calendarsFound.length ? [PLATFORM] : [],\n      ec_forms_attached: calendarsFound.length,\n      form_platform: PLATFORM\n    });\n  }\n\n  function bootstrap() {\n    // Calendars often load late (lazy embeds, page builders), so look for a\n    // few seconds and report once the count stops changing.\n    var tries = 0, stable = 0, last = scanCalendars();\n    var poll = setInterval(function () {\n      tries++;\n      var n = scanCalendars();\n      if (n === last) stable++; else { stable = 0; last = n; }\n      if ((n > 0 && stable >= 2) || tries >= 10) {\n        clearInterval(poll);\n        log('Calendars found:', calendarsFound.join(', ') || 'none');\n        fireHeartbeat();\n      }\n    }, 500);\n  }\n\n  if (document.readyState === 'loading') {\n    document.addEventListener('DOMContentLoaded', bootstrap);\n  } else {\n    bootstrap();\n  }\n\n  // ---- Debug API ----------------------------------------------------------\n  window._ecFormTrackers = window._ecFormTrackers || {};\n  window._ecFormTrackers.ghl_booking = {\n    version: VERSION,\n    status: function () {\n      scanCalendars();\n      return {\n        version: VERSION,\n        calendarsFound: calendarsFound.slice(),\n        bookings: stats.bookings,\n        interactions: stats.interactions,\n        widgetMessages: stats.messages,\n        lastEvent: stats.lastEvent,\n        config: {\n          debug: DEBUG,\n          onlyCalendarIds: ONLY_CALENDAR_IDS.slice(),\n          extraHosts: ALLOWED_HOSTS.slice(BASE_HOSTS.length),\n          interaction: INTERACTION,\n          heartbeat: HEARTBEAT\n        }\n      };\n    }\n  };\n\n  log('Listener ready (v' + VERSION + ')');\n})();\n</script>\n"
+                    },
+                    {
+                        "type": "BOOLEAN",
+                        "key": "supportDocumentWrite",
+                        "value": "false"
+                    }
+                ],
+                "firingTriggerId": [
+                    "2147479553"
+                ],
+                "tagFiringOption": "ONCE_PER_EVENT",
+                "monitoringMetadata": {
+                    "type": "MAP"
+                },
+                "consentSettings": {
+                    "consentStatus": "NOT_SET"
+                },
+                "notes": "iyrexmedia.com/gtm-form-listeners/gohighlevel-booking/ . Edit window.EC_GHL_BOOKING_CONFIG at the top (extraHosts for white-label calendar domains, onlyCalendarIds).",
+                "priority": {
+                    "type": "INTEGER",
+                    "value": "10"
+                }
+            },
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "tagId": "2",
+                "name": "Google Analytics - GA4 stream",
+                "type": "dest_ga",
+                "parameter": [
+                    {
+                        "type": "TEMPLATE",
+                        "key": "destinationId",
+                        "value": "{{Const - GA4 Measurement ID}}"
+                    }
+                ],
+                "firingTriggerId": [
+                    "2147479573"
+                ],
+                "tagFiringOption": "ONCE_PER_EVENT",
+                "monitoringMetadata": {
+                    "type": "MAP"
+                },
+                "consentSettings": {
+                    "consentStatus": "NOT_SET"
+                },
+                "notes": "New tagging experience destination tag. Skip it if your container already has a Google Analytics tag for this stream."
+            },
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "tagId": "3",
+                "name": "Google Ads - Account",
+                "type": "dest_aw",
+                "parameter": [
+                    {
+                        "type": "TEMPLATE",
+                        "key": "destinationId",
+                        "value": "AW-{{Const - Google Ads Conversion ID}}"
+                    }
+                ],
+                "firingTriggerId": [
+                    "2147479573"
+                ],
+                "tagFiringOption": "ONCE_PER_EVENT",
+                "monitoringMetadata": {
+                    "type": "MAP"
+                },
+                "consentSettings": {
+                    "consentStatus": "NOT_SET"
+                },
+                "notes": "New tagging experience destination tag. Skip it if your container already has a Google Ads tag for this account."
+            },
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "tagId": "4",
+                "name": "GA4 - book_appointment",
+                "type": "gaawe",
+                "parameter": [
+                    {
+                        "type": "BOOLEAN",
+                        "key": "sendEcommerceData",
+                        "value": "false"
+                    },
+                    {
+                        "type": "TEMPLATE",
+                        "key": "eventName",
+                        "value": "book_appointment"
+                    },
+                    {
+                        "type": "TEMPLATE",
+                        "key": "measurementIdOverride",
+                        "value": "{{Const - GA4 Measurement ID}}"
+                    },
+                    {
+                        "type": "LIST",
+                        "key": "eventSettingsTable",
+                        "list": [
+                            {
+                                "type": "MAP",
+                                "map": [
+                                    {
+                                        "type": "TEMPLATE",
+                                        "key": "parameter",
+                                        "value": "calendar_id"
+                                    },
+                                    {
+                                        "type": "TEMPLATE",
+                                        "key": "parameterValue",
+                                        "value": "{{Dlv - ghl_calendar_id}}"
+                                    }
+                                ]
+                            },
+                            {
+                                "type": "MAP",
+                                "map": [
+                                    {
+                                        "type": "TEMPLATE",
+                                        "key": "parameter",
+                                        "value": "detection_method"
+                                    },
+                                    {
+                                        "type": "TEMPLATE",
+                                        "key": "parameterValue",
+                                        "value": "{{Dlv - ec_detection_method}}"
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ],
+                "firingTriggerId": [
+                    "1"
+                ],
+                "tagFiringOption": "ONCE_PER_EVENT",
+                "monitoringMetadata": {
+                    "type": "MAP"
+                },
+                "consentSettings": {
+                    "consentStatus": "NOT_SET"
+                },
+                "notes": "Mark book_appointment as a key event in GA4 Admin. No contact data is sent."
+            },
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "tagId": "5",
+                "name": "GA4 - booking_started",
+                "type": "gaawe",
+                "parameter": [
+                    {
+                        "type": "BOOLEAN",
+                        "key": "sendEcommerceData",
+                        "value": "false"
+                    },
+                    {
+                        "type": "TEMPLATE",
+                        "key": "eventName",
+                        "value": "booking_started"
+                    },
+                    {
+                        "type": "TEMPLATE",
+                        "key": "measurementIdOverride",
+                        "value": "{{Const - GA4 Measurement ID}}"
+                    },
+                    {
+                        "type": "LIST",
+                        "key": "eventSettingsTable",
+                        "list": [
+                            {
+                                "type": "MAP",
+                                "map": [
+                                    {
+                                        "type": "TEMPLATE",
+                                        "key": "parameter",
+                                        "value": "calendar_id"
+                                    },
+                                    {
+                                        "type": "TEMPLATE",
+                                        "key": "parameterValue",
+                                        "value": "{{Dlv - form_id}}"
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ],
+                "firingTriggerId": [
+                    "2"
+                ],
+                "tagFiringOption": "ONCE_PER_EVENT",
+                "monitoringMetadata": {
+                    "type": "MAP"
+                },
+                "consentSettings": {
+                    "consentStatus": "NOT_SET"
+                },
+                "notes": "First click into a calendar. Analytics only: never use it as an ad conversion."
+            },
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "tagId": "6",
+                "name": "Google Ads - Booking conversion",
+                "type": "awct",
+                "parameter": [
+                    {
+                        "type": "BOOLEAN",
+                        "key": "enableNewCustomerReporting",
+                        "value": "false"
+                    },
+                    {
+                        "type": "BOOLEAN",
+                        "key": "enableConversionLinker",
+                        "value": "true"
+                    },
+                    {
+                        "type": "BOOLEAN",
+                        "key": "enableProductReporting",
+                        "value": "false"
+                    },
+                    {
+                        "type": "TEMPLATE",
+                        "key": "conversionId",
+                        "value": "{{Const - Google Ads Conversion ID}}"
+                    },
+                    {
+                        "type": "TEMPLATE",
+                        "key": "conversionLabel",
+                        "value": "{{Const - Google Ads Booking Label}}"
+                    },
+                    {
+                        "type": "TEMPLATE",
+                        "key": "orderId",
+                        "value": "{{Dlv - ghl_event_id}}"
+                    },
+                    {
+                        "type": "TEMPLATE",
+                        "key": "conversionCookiePrefix",
+                        "value": "_gcl"
+                    },
+                    {
+                        "type": "BOOLEAN",
+                        "key": "enableShippingData",
+                        "value": "false"
+                    },
+                    {
+                        "type": "BOOLEAN",
+                        "key": "rdp",
+                        "value": "false"
+                    }
+                ],
+                "firingTriggerId": [
+                    "1"
+                ],
+                "tagFiringOption": "ONCE_PER_EVENT",
+                "monitoringMetadata": {
+                    "type": "MAP"
+                },
+                "consentSettings": {
+                    "consentStatus": "NOT_SET"
+                },
+                "notes": "Transaction ID = ghl_event_id, so a repeat push never counts twice. No Enhanced Conversions: the booking message carries no contact data."
+            }
+        ],
+        "trigger": [
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "triggerId": "1",
+                "name": "CE - ghl_booking_complete",
+                "type": "CUSTOM_EVENT",
+                "customEventFilter": [
+                    {
+                        "type": "EQUALS",
+                        "parameter": [
+                            {
+                                "type": "TEMPLATE",
+                                "key": "arg0",
+                                "value": "{{_event}}"
+                            },
+                            {
+                                "type": "TEMPLATE",
+                                "key": "arg1",
+                                "value": "ghl_booking_complete"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "triggerId": "2",
+                "name": "CE - ec_booking_interaction",
+                "type": "CUSTOM_EVENT",
+                "customEventFilter": [
+                    {
+                        "type": "EQUALS",
+                        "parameter": [
+                            {
+                                "type": "TEMPLATE",
+                                "key": "arg0",
+                                "value": "{{_event}}"
+                            },
+                            {
+                                "type": "TEMPLATE",
+                                "key": "arg1",
+                                "value": "ec_booking_interaction"
+                            }
+                        ]
+                    }
+                ]
+            }
+        ],
+        "variable": [
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "variableId": "1",
+                "name": "Const - GA4 Measurement ID",
+                "type": "c",
+                "parameter": [
+                    {
+                        "type": "TEMPLATE",
+                        "key": "value",
+                        "value": "G-XXXXXXXXXX"
+                    }
+                ],
+                "formatValue": {},
+                "notes": "Replace with your GA4 web stream Measurement ID."
+            },
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "variableId": "2",
+                "name": "Const - Google Ads Conversion ID",
+                "type": "c",
+                "parameter": [
+                    {
+                        "type": "TEMPLATE",
+                        "key": "value",
+                        "value": "000000000"
+                    }
+                ],
+                "formatValue": {},
+                "notes": "Replace with the numbers after AW- in your Google Ads conversion ID."
+            },
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "variableId": "3",
+                "name": "Const - Google Ads Booking Label",
+                "type": "c",
+                "parameter": [
+                    {
+                        "type": "TEMPLATE",
+                        "key": "value",
+                        "value": "XXXXXXXXXXXXXXXXXXXX"
+                    }
+                ],
+                "formatValue": {},
+                "notes": "Replace with the conversion label of your Google Ads booking conversion action (category: Book appointment)."
+            },
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "variableId": "4",
+                "name": "Dlv - ghl_calendar_id",
+                "type": "v",
+                "parameter": [
+                    {
+                        "type": "INTEGER",
+                        "key": "dataLayerVersion",
+                        "value": "2"
+                    },
+                    {
+                        "type": "BOOLEAN",
+                        "key": "setDefaultValue",
+                        "value": "false"
+                    },
+                    {
+                        "type": "TEMPLATE",
+                        "key": "name",
+                        "value": "ghl_calendar_id"
+                    }
+                ],
+                "formatValue": {}
+            },
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "variableId": "5",
+                "name": "Dlv - ghl_event_id",
+                "type": "v",
+                "parameter": [
+                    {
+                        "type": "INTEGER",
+                        "key": "dataLayerVersion",
+                        "value": "2"
+                    },
+                    {
+                        "type": "BOOLEAN",
+                        "key": "setDefaultValue",
+                        "value": "false"
+                    },
+                    {
+                        "type": "TEMPLATE",
+                        "key": "name",
+                        "value": "ghl_event_id"
+                    }
+                ],
+                "formatValue": {}
+            },
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "variableId": "6",
+                "name": "Dlv - ec_event_id",
+                "type": "v",
+                "parameter": [
+                    {
+                        "type": "INTEGER",
+                        "key": "dataLayerVersion",
+                        "value": "2"
+                    },
+                    {
+                        "type": "BOOLEAN",
+                        "key": "setDefaultValue",
+                        "value": "false"
+                    },
+                    {
+                        "type": "TEMPLATE",
+                        "key": "name",
+                        "value": "ec_event_id"
+                    }
+                ],
+                "formatValue": {}
+            },
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "variableId": "7",
+                "name": "Dlv - ec_detection_method",
+                "type": "v",
+                "parameter": [
+                    {
+                        "type": "INTEGER",
+                        "key": "dataLayerVersion",
+                        "value": "2"
+                    },
+                    {
+                        "type": "BOOLEAN",
+                        "key": "setDefaultValue",
+                        "value": "false"
+                    },
+                    {
+                        "type": "TEMPLATE",
+                        "key": "name",
+                        "value": "ec_detection_method"
+                    }
+                ],
+                "formatValue": {}
+            },
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "parentFolderId": "100",
+                "fingerprint": "0",
+                "variableId": "8",
+                "name": "Dlv - form_id",
+                "type": "v",
+                "parameter": [
+                    {
+                        "type": "INTEGER",
+                        "key": "dataLayerVersion",
+                        "value": "2"
+                    },
+                    {
+                        "type": "BOOLEAN",
+                        "key": "setDefaultValue",
+                        "value": "false"
+                    },
+                    {
+                        "type": "TEMPLATE",
+                        "key": "name",
+                        "value": "form_id"
+                    }
+                ],
+                "formatValue": {}
+            }
+        ],
+        "folder": [
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "folderId": "100",
+                "name": "GHL Booking Listener (iyrexmedia.com)",
+                "fingerprint": "0"
+            }
+        ],
+        "builtInVariable": [
+            {
+                "accountId": "0",
+                "containerId": "0",
+                "type": "EVENT",
+                "name": "Event"
+            }
+        ],
+        "fingerprint": "0"
+    }
+}

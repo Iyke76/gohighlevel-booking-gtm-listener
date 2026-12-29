@@ -1,5 +1,10 @@
 # Changelog
 
+## GTM import container (2026-12-29)
+
+- New `dist/gohighlevel-booking-gtm-container.json`: the v1.1.0 listener tag, GA4 `book_appointment` and `booking_started`, a Google Ads booking conversion keyed on `ghl_event_id`, and placeholder constants. No change to the listener itself.
+- Built by `build/make-gtm-kit.py` as part of `npm test`; 8 new checks (71 total).
+
 ## 1.1.0 (2026-12-28)
 
 Booking detection is unchanged: the same messages produce the same `ghl_booking_complete` events as 1.0.0.

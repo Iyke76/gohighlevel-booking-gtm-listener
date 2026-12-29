@@ -41,6 +41,22 @@ Two supporting events, which you don't have to use:
 
 ## Install
 
+### Fast route: import the ready-made container
+
+Import [`dist/gohighlevel-booking-gtm-container.json`](dist/gohighlevel-booking-gtm-container.json) in GTM: **Admin > Import Container**, choose a workspace, then **Merge** and **Rename conflicting tags, triggers and variables**. GTM preselects Overwrite, which would replace your container, so change it.
+
+It adds one folder, "GHL Booking Listener (iyrexmedia.com)", with 6 tags, 2 triggers and 8 variables:
+
+- the listener tag on All Pages
+- GA4 `book_appointment` on each confirmed booking (mark it as a key event in GA4), and `booking_started` on the first click into a calendar
+- a Google Ads conversion on each booking, with `ghl_event_id` as the transaction ID
+- Google tag destinations for GA4 and Google Ads. Delete these if your container already has them.
+
+Then set `Const - GA4 Measurement ID`, `Const - Google Ads Conversion ID` and `Const - Google Ads Booking Label`, test in Preview and publish. The file holds placeholder IDs only. It's checked by the test suite, but hasn't yet been through GTM's import screen, so look at the import preview before you confirm.
+
+### Or by hand
+
+
 1. In GTM, create a **Custom HTML** tag. Paste `dist/ghl-booking-listener-v1.1.0.gtm.html` (it already includes the `<script>` wrapper).
 2. Trigger: **Page View** on the page(s) with the embedded calendar (for example Page Path contains `/book-tour`), or **All Pages**.
 3. Create a **Custom Event** trigger with the event name `ghl_booking_complete`.
@@ -82,15 +98,15 @@ npm install
 npm test
 ```
 
-There are 63 jsdom checks, all passing: the build and ES5 audit, confirmed bookings and re-posts, allowed and rejected origins, messages that must not count, the calendar filter, install guards, interaction detection, the heartbeat, the status API, debug logging, and a parity run that replays the same message sequence through the pre-1.0 listener (`test/fixtures/`), the published v1.0.0 and the current build, and checks they push the same booking events.
+There are 71 jsdom checks, all passing: the build and ES5 audit, confirmed bookings and re-posts, allowed and rejected origins, messages that must not count, the calendar filter, install guards, interaction detection, the heartbeat, the status API, debug logging, the GTM import file, and a parity run that replays the same message sequence through the pre-1.0 listener (`test/fixtures/`), the published v1.0.0 and the current build, and checks they push the same booking events.
 
 ## Repository layout
 
 ```
-dist/   GTM deploy file (paste this)
+dist/   GTM deploy file (paste this) and the GTM import container
 src/    documented ES5 source
 test/   jsdom suite + the pre-1.0 listener used for the parity check
-build/  wraps the source for GTM and checks versions and ES5
+build/  wraps the source for GTM, checks versions and ES5, and builds the import container
 ```
 
 ## License
